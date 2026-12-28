@@ -171,6 +171,8 @@ footer { color: var(--ink2); font-size: 12px; margin-top: 16px; }
   section > h2 { flex-wrap: wrap; gap: 2px 10px; }
 }
 .wide { overflow-x: auto; }
+/* a run that only verifies: nothing about importing */
+.verify .imp { display: none; }
 .hidden { display: none !important; }
 </style>
 </head>
@@ -201,12 +203,13 @@ footer { color: var(--ink2); font-size: 12px; margin-top: 16px; }
   <div id="chooseView" class="hidden">
     <div class="banner hidden" id="chVol"><b>note</b>No volume is mounted: a run that is stopped halfway can only be continued as long as this container runs. If you want more, restart the container with <span class="mono">-v &lt;name&gt;:/export</span>.</div>
     <section>
-      <h2>Choose what to migrate <span class="hint" id="chSource"></span></h2>
+      <h2><span id="chWhat">Choose what to migrate</span> <span class="hint" id="chSource"></span></h2>
       <p class="muted" id="chTarget" style="margin:0 0 10px"></p>
       <div style="overflow-x:auto"><table id="chooseTable"></table></div>
       <datalist id="chDbs"></datalist>
       <div class="row" style="margin-top:14px">
         <button type="button" class="primary" id="chStart" disabled>Start</button>
+        <button type="button" id="chVerify" disabled title="Reads both sides month by month and compares every point. Changes nothing.">Verify only</button>
         <button type="button" id="chAll">select all</button>
         <span id="chMsg" role="status"></span>
       </div>
@@ -222,6 +225,7 @@ footer { color: var(--ink2); font-size: 12px; margin-top: 16px; }
         <b>From</b> / <b>to</b> (UTC): empty = from the oldest to the last point. If something already writes the same data to VictoriaMetrics, set <b>to</b> to the moment it started, or those points are stored twice.
         <b>Choose &amp; rename</b>: leave out what you do not need, and give old series the name they have today, so both become one line.
         The selected ones run one after the other, each point is checked.</p>
+      <p class="muted" style="font-size:12px;margin:12px 0 0"><b>Verify only</b>: is everything of the source in the target? Compares every point month by month, changes nothing, and lists all differences. For later, when the migration is long done: it checks the time that was migrated, unless <b>from</b> / <b>to</b> say otherwise.</p>
       <p id="chHelpVm" class="muted hidden" style="font-size:12px;margin:12px 0 0">
         <b>db label</b>: empty = the labels stay as they are; a value here replaces the db label. <b>From</b> / <b>to</b> (UTC): empty = from the oldest to the last point.
         What the target already has is compared, not copied again, so starting twice is safe. If the source is still being written, start again later: only what is new is added. The selected ones run one after the other, each point is checked.</p>
@@ -261,7 +265,7 @@ footer { color: var(--ink2); font-size: 12px; margin-top: 16px; }
       <div>
         <h3 id="curLabel">–</h3>
         <div class="muted" id="curStep"></div>
-        <div style="margin-top:10px"><span class="muted">import</span> <span id="impPct" class="mono"></span>
+        <div class="imp" style="margin-top:10px"><span class="muted">import</span> <span id="impPct" class="mono"></span>
           <div class="bar"><i id="impBar" style="width:0"></i></div></div>
         <div style="margin-top:6px"><span class="muted">check</span> <span id="chkPct" class="mono"></span>
           <div class="bar check"><i id="chkBar" style="width:0"></i></div></div>
@@ -278,7 +282,7 @@ footer { color: var(--ink2); font-size: 12px; margin-top: 16px; }
       <div class="chart" id="chCpu"></div>
       <div class="chart" id="chMem"></div>
       <div class="chart" id="chSys"></div>
-      <div class="chart" id="chWire"></div>
+      <div class="chart imp" id="chWire"></div>
     </div>
   </section>
 
@@ -401,7 +405,7 @@ const STATE = {
   ok: ["OK", "✓"], diff: ["DIFF", "✗"], running: ["running", "▶"], imported: ["imported, unchecked", "◐"],
   partial: ["partial (stopped)", "■"], pending: ["pending", "·"],
 };
-$("stateLegend").innerHTML = Object.entries(STATE).map(([k, [l]]) => `<span class="st st-${k}"><i></i>${esc(l)}</span>`).join("");
+$("stateLegend").innerHTML = Object.entries(STATE).map(([k, [l]]) => `<span class="st st-${k}${k === "imported" || k === "partial" ? " imp" : ""}"><i></i>${esc(l)}</span>`).join("");
 
 // ------------------------------------------------------------------ polling
 let last = null, timer = null, lastOk = 0, failures = 0, extraLog = null;
@@ -474,7 +478,10 @@ function renderChoose(c) {
   choiceVm = ((c || {}).items || []).some((i) => i.version === 3);
   $("chHelp").classList.toggle("hidden", choiceVm); $("chHelpVm").classList.toggle("hidden", !choiceVm);
   if (!c) return;
-  $("chVol").classList.toggle("hidden", !c.no_volume);
+  $("chVol").classList.toggle("hidden", !c.no_volume || c.verify_only);
+  // started as `i2vm verify`: nothing can be imported
+  $("chStart").classList.toggle("hidden", !!c.verify_only); $("chVerify").classList.toggle("primary", !!c.verify_only);
+  $("chWhat").textContent = c.verify_only ? "Choose what to verify" : "Choose what to migrate";
   $("chSource").textContent = c.state === "analysing" ? "analysing the source – reading the index of every file…" : c.source || "";
   const vm = c.vm || {};
   $("chTarget").innerHTML = `target: <b class="mono">${esc(vm.url)}</b> ` + (vm.reachable === undefined ? "– checking…"
@@ -524,7 +531,7 @@ function fileList(i) {
 }
 function chooseButton() {
   const n = Object.values(form).filter((f) => f.on).length;
-  $("chStart").disabled = !n;
+  $("chStart").disabled = $("chVerify").disabled = !n;
   $("chStart").textContent = n > 1 ? `Start ${n} migrations` : "Start migration";
 }
 $("chooseTable").addEventListener("input", (e) => {
@@ -654,14 +661,16 @@ $("chAll").onclick = () => {
   chooseButton();
 };
 $("chStart").onclick = () => startChosen(false);
+$("chVerify").onclick = () => startChosen(false, true);
 $("chAnyway").onclick = () => startChosen(true);
 $("chCancel").onclick = () => $("chExists").classList.add("hidden");
-async function startChosen(anyway) {
+async function startChosen(anyway, verify = false) {
   const items = Object.entries(form).filter(([, f]) => f.on).map(([key, f]) => ({ key: key + (f.aside === "only" ? "-aside" : ""), without_aside: f.aside === "off", vm_db: f.vm_db, start: f.start, end: f.end, ...rulesOf(f) }));
   $("chExists").classList.add("hidden");
-  $("chStart").disabled = true; $("chMsg").innerHTML = '<span class="muted">checking whether VictoriaMetrics already has this data…</span>';
+  $("chStart").disabled = $("chVerify").disabled = true;
+  $("chMsg").innerHTML = verify ? "" : '<span class="muted">checking whether VictoriaMetrics already has this data…</span>';
   try {
-    const r = await fetch("api/start", { method: "POST", headers: { "Content-Type": "application/json", "X-I2VM": "1" }, body: JSON.stringify({ items, anyway }) });
+    const r = await fetch("api/start", { method: "POST", headers: { "Content-Type": "application/json", "X-I2VM": "1" }, body: JSON.stringify({ items, anyway, verify }) });
     const j = await r.json();
     if (j.exists) {
       $("chExistsList").innerHTML = j.exists.map(([n, t]) => `<li><b>${esc(n)}</b> ${esc(t)}</li>`).join("") + (Object.values(form).some((f) => f.on && f.has_aside && f.aside === "with") ? "<li>Imported before without the set-aside files? Then choose <b>import only these</b> next to them.</li>" : "");
@@ -689,7 +698,7 @@ function renderStop(d) {
   const sure = !d.stopping && Date.now() < stopSure;
   b.classList.toggle("sure", sure);
   b.textContent = d.stopping ? "stopping…" : sure ? `really stop?${d.choosing && waiting ? ` (${waiting} waiting too)` : ""}` : "■ stop";
-  b.title = d.choosing ? "Ends this run cleanly after the current batch and removes the waiting ones. Start it again in the list to continue exactly there."
+  b.title = verifying ? "Ends the verify. The report shows what was compared so far; START (from) sets where the next one begins." : d.choosing ? "Ends this run cleanly after the current batch and removes the waiting ones. Start it again in the list to continue exactly there."
     : "Ends this run cleanly after the current batch. The page stays open. With a volume, starting the container again continues exactly there.";
 }
 $("stop").onclick = async () => {
@@ -734,11 +743,13 @@ function kv(el, rows) {
 function statusChip(s) { const [l, ic] = STATE[s] || [s, "?"]; return `<span class="st st-${esc(s)}"><i></i>${esc(ic)} ${esc(l)}</span>`; }
 
 // the source of the shown run is another VictoriaMetrics (vmcopy.rs): some words differ
-let fromVm = false;
+let fromVm = false, verifying = false; // (verifying: verify.rs, nothing is imported)
 const w = (influx, vm) => fromVm ? vm : influx;
 function render(d) {
   if (!d) return;
   fromVm = ((d.config || {}).source || {}).kind === "vm";
+  verifying = (d.meta || {}).command === "verify";
+  $("runView").classList.toggle("verify", verifying);
   liveText();
   renderTabs(d);
   renderStop(d); renderSpeed(d);
@@ -757,12 +768,12 @@ function render(d) {
   const cfg = d.config || {}, src = cfg.source || {}, tgt = cfg.target || {};
   const me = (d.runs || []).find((r) => r.key === d.run && d.choosing);
   const title = `${me ? me.name + " (" + (src.describe || "") + ")" : src.describe || "InfluxDB"} → ${tgt.vm_url || "VictoriaMetrics"}${tgt.vm_db ? " (db=" + tgt.vm_db + ")" : ""}`;
-  $("title").textContent = "i2vm · " + title;
+  $("title").textContent = "i2vm · " + (verifying ? "verify " : "") + title;
   document.title = `i2vm ${d.phase || ""} ${d.progress ? pct(d.progress.fraction) : ""} – ${src.describe || ""}`;
   const held = d.can_stop && d.speed === 0, phase = held ? "paused" : d.phase || "unknown";
   $("phase").className = "badge ph-" + phase;
   $("phaseText").textContent = { running: "running", paused: "paused", starting: "starting", finished: Object.keys((d.check || {}).total || {}).length ? "finished – all series match" : "finished",
-    differences: "stopped – differences found", stopped: "stopped on request", failed: "failed", unknown: "unknown" }[phase] || phase;
+    differences: verifying ? "verified – differences found" : "stopped – differences found", stopped: "stopped on request", failed: "failed", unknown: "unknown" }[phase] || phase;
   const m = d.meta || {};
   $("meta").textContent = [m.host && "host " + m.host, m.version && "i2vm " + m.version, m.pid && "pid " + m.pid,
     d.started_unix && "started " + fmtDateTime(d.started_unix), d.elapsed_s != null && "elapsed " + fmtDur(d.elapsed_s)].filter(Boolean).join(" · ");
@@ -811,6 +822,7 @@ function renderOverview(d) {
   const finishAt = p.eta_s != null ? fmtClock(d.now_unix + p.eta_s) : null;
   $("overallText").textContent = `${pct(f)} ${w("of the estimated TSM data", "done")}` + (p.eta_s != null ? ` · ETA ${fmtDur(p.eta_s)} (about ${finishAt})` : "")
     + (p.est_bytes_total && !fromVm ? ` · ${fmtBytes(p.est_bytes_done)} of ~${fmtBytes(p.est_bytes_total)}` : "");
+  if (verifying) return renderVerify(d);
   $("overviewHint").textContent = w("progress is weighted by the estimated TSM bytes of each chunk; import and check by their measured time ratio", "progress is weighted by the length of each chunk and its number of metric names");
   const vmGrowth = t.vm_size_now != null && t.vm_size_start != null ? t.vm_size_now - t.vm_size_start : null;
   // the latest finished chunk that has a size comparison (running totals)
@@ -848,19 +860,56 @@ function renderOverview(d) {
   ].join("");
 }
 
+// what a verify is about: how far, and what differs
+function renderVerify(d) {
+  const p = d.progress || {}, r = d.rates || {}, tot = (d.check || {}).total || {};
+  $("overviewHint").textContent = "reads both sides and compares every point; nothing is changed";
+  const ch = d.chunks || [], done = ch.filter((c) => c.result), bad = ch.filter((c) => c.state === "diff");
+  const sum = (k) => done.reduce((a, c) => a + (c.result[k] || 0), 0);
+  const n = Object.values(tot).reduce((a, b) => a + b, 0), ok = tot.OK || 0;
+  const unit = { month: "Months", week: "Weeks", day: "Days", year: "Years" }[((d.config || {}).window || {}).chunk] || "Chunks";
+  const group = (name, tiles) => `<div class="tgroup"><h3>${name}</h3><div class="tiles">${tiles.join("")}</div></div>`;
+  const mark = (x) => x ? `<span style="color:var(--bad-ink)">✗ ${fmtInt(x)}</span>` : done.length ? "✓ none" : "–";
+  $("tiles").innerHTML = [
+    group("Progress", [
+      tile(unit, `${fmtInt(done.length)} / ${fmtInt(p.chunks_total)}`, "verified", p.chunks_total ? done.length / p.chunks_total : null),
+      tile("Time left", p.eta_s != null ? fmtDur(p.eta_s) : d.finished_unix ? "done" : d.can_stop && d.speed === 0 ? "paused" : "–",
+        p.eta_s != null ? `finish ≈ ${fmtDateTime(d.now_unix + p.eta_s)}` : d.finished_unix ? "ended " + fmtDateTime(d.finished_unix) : "measured after the first one"),
+    ]),
+    group("Result", [
+      tile("Differences", mark(bad.length), bad.length ? `${unit.toLowerCase()}: ${esc(bad.slice(0, 4).map((c) => c.label).join(", "))}${bad.length > 4 ? ` and ${bad.length - 4} more` : ""}` : done.length ? `everything matches${d.phase === "finished" ? "" : " so far"}` : ""),
+      tile("Series compared", fmtInt(n), n ? `${fmtInt(ok)} match, ${fmtInt(n - ok)} do not (counted per ${unit.toLowerCase().slice(0, -1)})` : ""),
+    ]),
+    group("Points", [
+      tile("Source", fmtCount(sum("points_expected")), `${fmtInt(sum("points_expected"))}${d.finished_unix ? "" : ` · reading ${rateStr(r.check)}`}`),
+      tile("Target", fmtCount(sum("points_vm")), `${fmtInt(sum("points_vm"))} of the same series`),
+    ]),
+  ].join("");
+}
+
 function renderCurrent(d) {
   const c = d.current;
   $("curSec").classList.toggle("hidden", !c);
   if (!c) return;
   $("curLabel").textContent = c.label;
   const stepNames = { starting: "starting", comparing: "comparing with what the target has", import: c.parallel ? "importing – check reads in parallel" : "importing",
-    "waiting for check": "import done – check still reading", check: "check reading the reference", compare: "comparing with VictoriaMetrics" };
+    "waiting for check": "import done – check still reading", check: verifying ? "reading the source" : "check reading the reference", compare: "comparing with VictoriaMetrics" };
   $("curStep").textContent = `${stepNames[c.step] || c.step} · step since ${fmtDur(d.now_unix - c.step_started_unix)} · chunk since ${fmtDur(c.elapsed_s)}`;
   const ip = c.import_part ?? 0, cp = c.check_part;
   $("impBar").style.width = (ip * 100).toFixed(1) + "%"; $("impPct").textContent = pct(ip);
   $("chkBar").style.width = ((cp ?? 0) * 100).toFixed(1) + "%";
-  $("chkPct").textContent = cp == null ? (c.check_lines ? fmtCount(c.check_lines) + w(" lines", " points") + " (total known after the import)" : "–") : pct(cp);
+  $("chkPct").textContent = cp == null ? (c.check_lines ? fmtCount(c.check_lines) + w(" lines", " points") + (verifying ? "" : " (total known after the import)") : "–") : pct(cp);
   const r = d.rates || {};
+  if (verifying) {
+    kv($("curKv"), [
+      ["points read", `${fmtInt(c.check_lines)}${c.expected_lines != null ? ` of about ${fmtInt(c.expected_lines)}` : ""}`],
+      ["rate", rateStr(r.check, " points")],
+      ["reads", `${fmtBytes(r.logical_read)}/s total · ${fmtBytes(r.disk_read)}/s from disk`],
+      ["started", fmtDateTime(c.started_unix)],
+    ]);
+    $("curHint").textContent = "only the sums and fingerprints of this one are in memory";
+    return;
+  }
   kv($("curKv"), [
     [w("lines read", "points copied"), `${fmtInt(c.lines)}${c.skip ? ` (first ${fmtInt(c.skip)} skipped: resumed after a stop)` : ""}`],
     ...(fromVm ? [] : [["lines sent", fmtInt(c.sent)]]),
@@ -951,8 +1000,8 @@ function renderCharts(d) {
   const C1 = "var(--s1)", C2 = "var(--s2)";
   $("histHint").textContent = h.length ? `${fmtDateTime(h[0].t)} – ${fmtClock(h[h.length - 1].t)} · one sample every ${fmtDur(d.history_step_s || 2)}` : "";
   const persec = (unit) => (v) => v == null ? "–" : fmtCount(v) + unit;
-  lineChart("chLines", w("Lines per second", "Points per second"), w("import: lines sent to VictoriaMetrics · check: lines read by the reference", "import: copied to the target · check: read from the source to compare"),
-    [{ name: "import", color: C1, pts: rateSeries(h, "sent") }, { name: "check", color: C2, pts: rateSeries(h, "check") }], persec(""));
+  lineChart("chLines", w("Lines per second", "Points per second"), verifying ? "read from the source; the answer of VictoriaMetrics is not counted here" : w("import: lines sent to VictoriaMetrics · check: lines read by the reference", "import: copied to the target · check: read from the source to compare"),
+    [...(verifying ? [] : [{ name: "import", color: C1, pts: rateSeries(h, "sent") }]), { name: "check", color: C2, pts: rateSeries(h, "check") }], persec(""));
   lineChart("chReads", "Reads per second", "all reads of i2vm and the exporter vs. the part the disk had to serve – the gap is the page cache at work",
     [{ name: "all reads (incl. page cache)", color: C1, pts: rateSeries(h, "logical_read") }, { name: "from disk", color: C2, pts: rateSeries(h, "disk_read") }], (v) => v == null ? "–" : fmtBytes(v) + "/s");
   lineChart("chCpu", "CPU (% of one core)", "i2vm (decoder, upload, check aggregation) and the exporter it started (influxd / influx_inspect)",
@@ -978,13 +1027,13 @@ function renderChunks(d) {
     const series = r.n != null ? `${fmtInt(r.ok)} / ${fmtInt(r.n)}` : (x.compare ? Object.entries(x.compare).map(([k, v]) => `${k} ${v}`).join(", ") : "");
     const pts = r.points_expected != null ? `${fmtInt(r.points_expected)} / ${fmtInt(r.points_vm)}${r.points_expected !== r.points_vm ? ` <b style="color:var(--bad-ink)">(${r.points_vm - r.points_expected > 0 ? "+" : ""}${fmtInt(r.points_vm - r.points_expected)})</b>` : ""}` : "";
     return `<tr class="r-${esc(c.state)}"><td class="mono">${esc(c.label)}</td><td>${statusChip(c.state)}</td>
-      ${fromVm ? "" : `<td class="n">${c.est_bytes ? fmtBytes(c.est_bytes) : ""}</td>`}<td class="n">${x.imported_lines != null ? fmtInt(x.imported_lines) : (x.lines != null ? fmtInt(x.lines) : "")}</td>
-      <td class="n">${x.partial_lines != null ? fmtInt(x.partial_lines) : ""}</td>
-      <td class="n">${x.import_s != null ? fmtDur(x.import_s) : ""}</td><td class="n">${rate}</td><td class="n">${x.check_s != null ? fmtDur(x.check_s) : ""}</td>
-      <td class="n">${series}</td><td class="n">${pts}</td><td class="n" title="${x.size_vm && x.size_influx ? `${w("InfluxDB", "source")} ~${fmtBytes(x.size_influx)} → VictoriaMetrics ${fmtBytes(x.size_vm)}, all chunks of the run up to here` : ""}">${x.size_vm && x.size_influx ? sizeWord(x) : ""}</td><td class="muted">${esc(r.source || "")}</td>
+      ${fromVm ? "" : `<td class="n">${c.est_bytes ? fmtBytes(c.est_bytes) : ""}</td>`}<td class="n imp">${x.imported_lines != null ? fmtInt(x.imported_lines) : (x.lines != null ? fmtInt(x.lines) : "")}</td>
+      <td class="n imp">${x.partial_lines != null ? fmtInt(x.partial_lines) : ""}</td>
+      <td class="n imp">${x.import_s != null ? fmtDur(x.import_s) : ""}</td><td class="n imp">${rate}</td><td class="n">${x.check_s != null ? fmtDur(x.check_s) : ""}</td>
+      <td class="n">${series}</td><td class="n">${pts}</td><td class="n imp" title="${x.size_vm && x.size_influx ? `${w("InfluxDB", "source")} ~${fmtBytes(x.size_influx)} → VictoriaMetrics ${fmtBytes(x.size_vm)}, all chunks of the run up to here` : ""}">${x.size_vm && x.size_influx ? sizeWord(x) : ""}</td><td class="muted">${esc(r.source || "")}</td>
       <td class="muted mono">${esc(localTimes(x.started))}</td><td class="muted mono">${esc(localTimes(x.finished))}</td></tr>`;
   }).join("");
-  $("chunkTable").innerHTML = `<tr><th>chunk</th><th>state</th>${w('<th class="n">TSM (est.)</th><th class="n">lines</th>', '<th class="n">points</th>')}<th class="n">resume at</th><th class="n">import</th><th class="n">rate</th><th class="n">check</th><th class="n">series OK</th><th class="n">points expected / VM</th><th class="n">size so far</th><th>checked against</th><th>started</th><th>finished</th></tr>` + rows;
+  $("chunkTable").innerHTML = `<tr><th>chunk</th><th>state</th>${w('<th class="n">TSM (est.)</th><th class="n imp">lines</th>', '<th class="n imp">points</th>')}<th class="n imp">resume at</th><th class="n imp">import</th><th class="n imp">rate</th><th class="n">check</th><th class="n">series OK</th><th class="n">points expected / VM</th><th class="n imp">size so far</th><th>checked against</th><th>started</th><th>finished</th></tr>` + rows;
 }
 $("chunkFilter").onchange = () => renderChunks(last || {});
 
