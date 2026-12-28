@@ -92,6 +92,16 @@ same "$W/o1.txt" "$W/o2.txt" "the odd data is not the same"
 copy odd2 http://i2vm-old:8428 http://i2vm-new:8428 "${O[@]}" || fail "odd data, checked" "$W/odd2.log"
 grep -Eq "Points copied +0 " "$W/odd2.log" || fail "the odd data was copied twice" "$W/odd2.log"
 
+echo "== verify: both sides as they are; then one point is missing in the target"
+verify() { local log="$W/$1.log"; shift; docker run --rm --network "$NET" -e SOURCE_VM_URL=http://i2vm-old:8428 -e VM_URL=http://i2vm-new:8428 -e STATUS_KEEP=false "$@" "$IMAGE" verify > "$log" 2>&1; }
+verify verify1 "${O[@]}" || fail "verify" "$W/verify1.log"
+grep -q "all series match" "$W/verify1.log" || fail "verify says nothing" "$W/verify1.log"
+curl -fsS -X POST http://127.0.0.1:18431/internal/force_flush
+curl -fsS --data-binary '{"metric":{"__name__":"edge","db":"odd"},"values":[42],"timestamps":[1736726398000]}' http://127.0.0.1:18431/api/v1/import
+curl -fsS -X POST http://127.0.0.1:18431/internal/force_flush
+if verify verify2 "${O[@]}"; then fail "verify did not notice the missing point" "$W/verify2.log"; fi
+grep -q "1 differing points listed" "$W/verify2.log" || fail "verify does not name the point" "$W/verify2.log"
+
 echo "== rename inside one VictoriaMetrics, with a new db label"
 copy rename http://i2vm-new:8428 http://i2vm-new:8428 -e SOURCE_MATCH=live_v -e VM_DB=other -e 'RENAME=live_v => new name' || fail "rename" "$W/rename.log"
 points http://127.0.0.1:18432 '{db="other"}' > "$W/r.txt"

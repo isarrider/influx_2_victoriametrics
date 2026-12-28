@@ -201,6 +201,28 @@ fi
 grep -q "another CHUNK setting" "$WORK/guard.log" || { echo "FAIL: no CHUNK guard message"; cat "$WORK/guard.log"; exit 1; }
 test -s "$WORK/export-offline/compare_report.html" || { echo "FAIL: no HTML report"; exit 1; }
 
+echo "== verify: without an export folder, month by month, against influxd"
+run_verify() { # folder, db label, more options
+  local dir=$1 db=$2; shift 2
+  docker run --rm --network "$NET" -v i2vm-influx-data:/var/lib/influxdb2:ro -v "$dir:/export" \
+    -e BUCKET_ID="$BUCKET_ID" -e VM_URL=http://victoriametrics:8428 -e VM_DB="$db" -e STATUS_KEEP=false "$@" "$IMAGE" verify 2>&1
+}
+run_verify "$WORK/export-verify" offline | tee "$WORK/verify.log"
+grep -q "all series match" "$WORK/verify.log" || { echo "FAIL: verify does not match"; exit 1; }
+[ "$(grep -Ec 'OK   2024-0[1-3]: .* influxd [1-9]' "$WORK/verify.log")" = 3 ] || { echo "FAIL: verify is not month by month against influxd"; exit 1; }
+echo "-- with the folder of the migration (one chunk per shard): its window and label are used, its files stay as they are"
+cp "$WORK/export-offline/state.json" "$WORK/state-before.json"; cp "$WORK/export-offline/compare_report.csv" "$WORK/report-before.csv"
+run_verify "$WORK/export-offline" "" | tee "$WORK/verify2.log"
+grep -q "all series match" "$WORK/verify2.log" || { echo "FAIL: verify in the folder of the migration"; exit 1; }
+grep -q "using VM_DB=offline" "$WORK/verify2.log" || { echo "FAIL: the db label of the migration was not used"; exit 1; }
+grep -q "verifying what was migrated" "$WORK/verify2.log" || { echo "FAIL: the window of the migration was not used"; exit 1; }
+cmp "$WORK/export-offline/state.json" "$WORK/state-before.json" && cmp "$WORK/export-offline/compare_report.csv" "$WORK/report-before.csv" \
+  || { echo "FAIL: verify changed the files of the migration"; exit 1; }
+[ ! -e "$WORK/export-offline/verify/state.json" ] || { echo "FAIL: a state.json for something that was not imported"; exit 1; }
+echo "-- a wrong db label is an error at once"
+if run_verify "$WORK/export-verify3" nobody > "$WORK/verify3.log"; then echo "FAIL: verify found data of a wrong db label"; exit 1; fi
+grep -q "has none of this data" "$WORK/verify3.log" || { echo "FAIL: no hint about VM_DB"; cat "$WORK/verify3.log"; exit 1; }
+
 echo "== negative test: delete one series in VM, compare must fail"
 curl -fsS -X POST http://127.0.0.1:18428/api/v1/admin/tsdb/delete_series \
   --data-urlencode 'match[]={__name__="state_starts"}'
@@ -208,6 +230,10 @@ if run_i2vm compare; then
   echo "FAIL: compare did not detect the deleted series"; exit 1
 fi
 grep -q 'MISSING_IN_VM,"state_starts' "$WORK/export/compare_report.csv" || { echo "FAIL: MISSING_IN_VM not reported"; exit 1; }
+echo "-- verify finds it, too, and goes on to the last month"
+if run_verify "$WORK/export-verify4" home_assistant > "$WORK/verify4.log"; then echo "FAIL: verify did not detect the deleted series"; exit 1; fi
+grep -q "3 of 3 verified" "$WORK/verify4.log" || { echo "FAIL: verify stopped early"; cat "$WORK/verify4.log"; exit 1; }
+grep -q 'MISSING_IN_VM,"state_starts' "$WORK/export-verify4/verify/compare_report.csv" || { echo "FAIL: verify does not name the series"; exit 1; }
 
 echo "== negative test: manipulated points with the same count, sum, first and last"
 VMU=http://127.0.0.1:18428
@@ -373,6 +399,21 @@ done
 docker logs i2vm-choose > "$WORK/choose.log" 2>&1
 grep -q "resuming - the first" "$WORK/choose.log" || { echo "FAIL: no resume from the page"; exit 1; }
 grep -q "all series match" "$WORK/choose.log" || { echo "FAIL: chosen bucket does not match"; tail -20 "$WORK/choose.log"; exit 1; }
+echo "-- verify from the page"
+api_start "{\"items\":[{\"key\":\"$BUCKET_ID\",\"vm_db\":\"chosen\"}],\"verify\":true}" | grep -q '"queued":1' || { echo "FAIL: verify was not started"; exit 1; }
+for _ in $(seq 120); do
+  curl -fsS "http://127.0.0.1:18083/api/status?run=$BUCKET_ID" > "$WORK/verified.json" 2>/dev/null
+  grep -q '"command":"verify"' "$WORK/verified.json" && grep -Eq '"phase":"(finished|differences|failed)"' "$WORK/verified.json" && break
+  sleep 1
+done
+python3 - "$WORK/verified.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["meta"]["command"] == "verify" and d["phase"] == "finished", (d["meta"], d["phase"], d["error"])
+assert [c["label"] for c in d["chunks"]] == ["2024-01", "2024-02", "2024-03"], [c["label"] for c in d["chunks"]]
+assert all(c["state"] == "ok" for c in d["chunks"]) and d["totals"]["sent"] == 0, d["totals"]
+PY
+python3 "$(dirname "$0")/page_width.py" http://127.0.0.1:18083/ || { echo "FAIL: the page of a verify is too wide"; exit 1; }
 docker stop -t 20 i2vm-choose >/dev/null; docker rm i2vm-choose >/dev/null
 echo "== the same bucket with BUCKET_ID later: continues in its folder, nothing is imported twice"
 docker run --rm --network "$NET" -v i2vm-influx-data:/var/lib/influxdb2:ro -v "$WORK/export-choose:/export" -e "BUCKET_ID=$BUCKET_ID" \
