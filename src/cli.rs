@@ -25,6 +25,8 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
         compare  per chunk and series: point count, value sum, first/last timestamp\n\
         migrate  import + check chunk by chunk (default command of the Docker image),\n\
                  with a live status page on STATUS_PORT (default 4444)\n\
+        verify   is everything of the source in VictoriaMetrics? Month by month, read-only;\n\
+                 needs no export folder\n\
         serve    the status page for an export folder (another or a finished run)\n\n\
         Every option can also be given as an environment variable (shown as [env: ...]).\n\
         Progress is kept in <export-dir>/state.json, so an interrupted run resumes where it\n\
@@ -35,7 +37,7 @@ pub struct Cli {
     pub command: Command,
 }
 
-/// The five commands. Each one only takes the option groups it needs.
+/// The commands. Each one only takes the option groups it needs.
 #[derive(Subcommand, Debug)]
 pub enum Command {
     /// List buckets in the engine dir (size, series, first/last time) - offline
@@ -108,6 +110,21 @@ pub enum Command {
         #[command(flatten)]
         status: StatusArgs,
     },
+    /// Is everything of the source in VictoriaMetrics? Month by month, reads both sides, changes nothing
+    Verify {
+        #[command(flatten)]
+        common: CommonArgs,
+        #[command(flatten)]
+        src: SourceArgs,
+        #[command(flatten)]
+        win: VerifyWindow,
+        #[command(flatten)]
+        vm: VmArgs,
+        #[command(flatten)]
+        cmp: CompareArgs,
+        #[command(flatten)]
+        status: StatusArgs,
+    },
     /// Serve the status page for an export folder (a run in another container, or a finished one)
     Serve {
         #[command(flatten)]
@@ -127,6 +144,7 @@ impl Command {
             | Command::Import { common, .. }
             | Command::Compare { common, .. }
             | Command::Migrate { common, .. }
+            | Command::Verify { common, .. }
             | Command::Serve { common, .. } => Some(common),
         }
     }
@@ -140,6 +158,7 @@ impl Command {
             Command::Import { .. } => "import",
             Command::Compare { .. } => "compare",
             Command::Migrate { .. } => "migrate",
+            Command::Verify { .. } => "verify",
             Command::Serve { .. } => "serve",
         }
     }
@@ -157,13 +176,13 @@ fn nonempty(v: &Option<String>) -> Option<&str> {
 #[derive(Args, Debug, Clone)]
 #[command(next_help_heading = "Status page")]
 pub struct StatusArgs {
-    /// Port of the read-only status page (migrate, serve); 0 = no page
+    /// Port of the read-only status page (migrate, verify, serve); 0 = no page
     #[arg(long, env = "STATUS_PORT", default_value_t = 4444)]
     pub status_port: u16,
     /// Address the status page listens on (127.0.0.1 = this machine only)
     #[arg(long, env = "STATUS_BIND", default_value = "0.0.0.0")]
     pub status_bind: String,
-    /// migrate: keep serving the page after the run ended, until Ctrl+C / docker stop
+    /// migrate, verify: keep serving the page after the run ended, until Ctrl+C / docker stop
     /// (so the results can still be read and downloaded); false = exit right after the run
     #[arg(long, env = "STATUS_KEEP", default_value_t = true, action = clap::ArgAction::Set)]
     pub status_keep: bool,
@@ -370,6 +389,33 @@ pub struct WindowArgs {
     /// (they are then stored twice, unless it runs with -dedup.minScrapeInterval)
     #[arg(long, env = "ALLOW_EXISTING")]
     pub allow_existing: bool,
+}
+
+/// The window of `verify`: the same options, but months, and nothing about importing.
+#[derive(Args, Debug, Clone)]
+#[command(next_help_heading = "Time window")]
+pub struct VerifyWindow {
+    /// RFC3339 [default: what was migrated with this export folder, else the oldest point]
+    #[arg(long, env = "START")]
+    pub start: Option<String>,
+    /// RFC3339 or 'now', exclusive [default: what was migrated with this export folder, else the last point]
+    #[arg(long, env = "END")]
+    pub end: Option<String>,
+    /// Verified at a time; only this much is in memory: year, month, week, day, or shard
+    #[arg(long, env = "CHUNK", value_enum, default_value = "month")]
+    pub chunk: Chunk,
+}
+
+impl From<VerifyWindow> for WindowArgs {
+    fn from(w: VerifyWindow) -> WindowArgs {
+        WindowArgs {
+            start: w.start,
+            end: w.end,
+            chunk: w.chunk,
+            force: false,
+            allow_existing: false,
+        }
+    }
 }
 
 impl WindowArgs {

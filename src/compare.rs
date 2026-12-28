@@ -722,6 +722,8 @@ pub struct Report {
     looked_again: bool,
     /// gaps in the InfluxDB data
     pub gaps: Gaps,
+    /// the run ended early: what matches so far says nothing about the rest
+    pub unfinished: bool,
 }
 
 /// A series that differs in `[from, to)`; `max`: its largest value.
@@ -770,6 +772,7 @@ impl Report {
             looked: 0,
             looked_again: false,
             gaps: Gaps::open(&common.export_dir, fresh),
+            unfinished: false,
         })
     }
 
@@ -1130,7 +1133,11 @@ impl Report {
             log!("NOTE: no points in this window - nothing to compare. Check START, END and the bucket / database");
             return Ok(0);
         }
-        log!("all series match");
+        if self.unfinished {
+            log!("all series match so far, but the run was NOT finished");
+        } else {
+            log!("all series match");
+        }
         Ok(0)
     }
 }

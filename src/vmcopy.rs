@@ -118,7 +118,7 @@ fn known(st: &State) -> Vec<ChunkSpan> {
 }
 
 /// Names that are not excluded as a whole.
-fn wanted(names: &[String], cmp: &CompareArgs) -> Vec<String> {
+pub(crate) fn wanted(names: &[String], cmp: &CompareArgs) -> Vec<String> {
     let keep = |n: &&String| match &cmp.map {
         None => true,
         Some(m) => m.decide(n, &[]) != Decision::Exclude,
@@ -155,7 +155,7 @@ fn target_keys(
 ///
 /// `Err` if VictoriaMetrics cannot list the series, e.g. because one name has more than 30000
 /// (`-search.maxSeries`). Copying and checking have no such limit.
-fn in_target(
+pub(crate) fn in_target(
     v: &VmSource,
     names: &[String],
     vm: &VmArgs,

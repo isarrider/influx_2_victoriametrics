@@ -10,6 +10,7 @@
 //! | `import`  | POST the exported line protocol to VictoriaMetrics `/write` (batched, retries)  |
 //! | `compare` | per chunk and series: point count, value sum, first/last timestamp              |
 //! | `migrate` | per chunk: import (native decoder), then check against influxd (default)        |
+//! | `verify`  | month by month: is everything of the source in the target? Read-only            |
 //!
 //! Every option can also be given as an environment variable (see `--help`).
 //! Progress is kept in `<export-dir>/state.json`: an interrupted run resumes where it stopped
@@ -44,6 +45,7 @@
 //! * [`lineproto`]  - InfluxDB line protocol parser (for compare)
 //! * [`compare`]    - the `compare` command
 //! * [`report`]     - the static HTML report
+//! * [`verify`]     - the `verify` command: both sides as they are, without an export folder
 
 // Log to stderr with a fixed prefix; stdout is reserved for command output (`inspect`).
 // Defined before the module declarations so every module can use it.
@@ -92,6 +94,7 @@ mod timeutil;
 mod tsm;
 mod tsmdec;
 mod tsmenc;
+mod verify;
 mod view;
 mod vmcopy;
 mod vmsource;
@@ -114,7 +117,7 @@ fn main() -> ExitCode {
         Ok(code) => ExitCode::from(code),
         // stop requested: state.json says how far it got; run the same command again to resume
         Err(e) if e.downcast_ref::<stop::Stopped>().is_some() => {
-            log!("stopped - {}", ramdir::resume_hint());
+            log!("stopped - {}", verify::stop_hint());
             ExitCode::from(130)
         }
         Err(e) => {
@@ -150,7 +153,8 @@ fn run(mut command: Command) -> anyhow::Result<u8> {
     if let Command::Migrate { common, src, .. }
     | Command::Plan { common, src, .. }
     | Command::Export { common, src, .. }
-    | Command::Compare { common, src, .. } = &mut command
+    | Command::Compare { common, src, .. }
+    | Command::Verify { common, src, .. } = &mut command
     {
         src.work_dir = src
             .work_dir
@@ -174,7 +178,9 @@ fn run(mut command: Command) -> anyhow::Result<u8> {
         Command::Plan { src, .. } | Command::Export { src, .. }
             if src.source_vm_url().is_some() =>
         {
-            anyhow::bail!("SOURCE_VM_URL works with migrate, compare and inspect, not with {name}")
+            anyhow::bail!(
+                "SOURCE_VM_URL works with migrate, verify, compare and inspect, not with {name}"
+            )
         }
         Command::Inspect { src } => inspect::run(&src),
         Command::Plan {
@@ -220,108 +226,167 @@ fn run(mut command: Command) -> anyhow::Result<u8> {
         }
         Command::Serve { common, status } => serve(&common, &status),
         Command::Migrate {
-            mut common,
+            common,
             src,
             win,
             vm,
-            mut cmp,
+            cmp,
             no_compare,
             status,
-        } => {
-            cmp.read_rules()?;
-            common.ensure_export_dir()?;
-            let keep = status.status_keep && status.status_port != 0;
-            // (0 only in the page: without it nobody could go on)
-            speed::set(status.speed.clamp(1, 100));
-            // nothing chosen: let the user choose in the page (needs a page that stays open)
-            let choose = keep && src.decoder == cli::Decoder::Native && chooser::wanted(&src)?;
-            if cmp.check != cli::Check::Off && no_compare {
-                cmp.check = cli::Check::Off;
-            }
-            if choose {
-                chooser::init(&chooser::Base {
-                    common: &common,
-                    src: &src,
-                    win: &win,
-                    vm: &vm,
-                    cmp: &cmp,
-                });
-            } else if let Some(dir) = chooser::existing_folder(&common.export_dir, &src) {
-                log!(
-                    "this bucket was migrated from the page before - using its folder {}",
-                    dir.display()
-                );
-                common.log_file = Some(
-                    common
-                        .log_path()
-                        .map_or("off".into(), |p| p.to_string_lossy().into_owned()),
-                );
-                common.export_dir = dir;
-            }
-            if !choose {
-                status::init("migrate", Some(&common.export_dir));
-            }
-            let page = start_page(&status, server::Mode::Live, &common);
-            // samples CPU, memory, rates; what VM holds for the size tiles
-            let vm2 = vm.clone();
-            status::start_sampler(Some(Box::new(move || import::target(&vm2))));
-            // one complete run
-            let mut one = |common: cli::CommonArgs,
-                           mut src: cli::SourceArgs,
-                           win: cli::WindowArgs,
-                           vm: cli::VmArgs,
-                           mut cmp: cli::CompareArgs| {
-                let _run = stop::RunGuard::begin();
-                speed::new_run();
-                common.ensure_export_dir()?;
-                status::init("migrate", Some(&common.export_dir));
-                ramdir::announce();
-                let res = migrate_steps(&common, &mut src, &win, &vm, &mut cmp, no_compare);
-                if matches!(res, Ok(0)) {
-                    anysource::cleanup(); // unpacked backup; kept after a stop or error, to resume
-                }
-                finish_status(&res);
-                res
-            };
-            if choose {
-                let Some(url) = &page else {
-                    anyhow::bail!("no bucket is set (BUCKET_ID, BUCKET or DATABASE), and the page to choose one in could not be started");
-                };
-                log!("no bucket is set: open {url} and choose what to migrate (Ctrl+C / docker stop to end)");
-                let base = chooser::Base {
-                    common: &common,
-                    src: &src,
-                    win: &win,
-                    vm: &vm,
-                    cmp: &cmp,
-                };
-                return chooser::run(&base, &mut one);
-            }
-            let res = one(common, src, win, vm, cmp);
-            // after a stop request the page ends too
-            if status.status_keep && page.is_some() && !stop::exit_requested() {
-                // log the error now, not only after the page was closed (exit code 1 either way)
-                let res = match res {
-                    Err(e) if e.downcast_ref::<stop::Stopped>().is_none() => {
-                        log!("ERROR: {e:#}");
-                        Ok(1)
-                    }
-                    Err(e) => {
-                        log!("stopped - {}", ramdir::resume_hint());
-                        Err(e)
-                    }
-                    other => other,
-                };
-                if let Some(url) = page {
-                    log!("run ended - the status page stays at {url} until Ctrl+C / docker stop (STATUS_KEEP)");
-                    while !stop::exit_requested() {
-                        std::thread::sleep(std::time::Duration::from_millis(300));
-                    }
-                }
-                return res;
-            }
-            res
+        } => with_page(false, common, src, win, vm, cmp, no_compare, &status),
+        Command::Verify {
+            common,
+            src,
+            win,
+            vm,
+            cmp,
+            status,
+        } => with_page(true, common, src, win.into(), vm, cmp, false, &status),
+    }
+}
+
+/// `migrate` and `verify`: with the status page around them, for the bucket that is set or for
+/// those chosen in the page.
+#[allow(clippy::too_many_arguments)]
+fn with_page(
+    verify: bool,
+    mut common: cli::CommonArgs,
+    mut src: cli::SourceArgs,
+    win: cli::WindowArgs,
+    mut vm: cli::VmArgs,
+    mut cmp: cli::CompareArgs,
+    no_compare: bool,
+    status: &cli::StatusArgs,
+) -> anyhow::Result<u8> {
+    cmp.read_rules()?;
+    common.ensure_export_dir()?;
+    let keep = status.status_keep && status.status_port != 0;
+    // (0 only in the page: without it nobody could go on)
+    speed::set(status.speed.clamp(1, 100));
+    if verify {
+        // the folder of a migration knows the source, if none is given
+        verify::fill_source(&common.export_dir, &mut src);
+    }
+    // nothing chosen: let the user choose in the page (needs a page that stays open)
+    let native = verify || src.decoder == cli::Decoder::Native;
+    let choose = keep && native && chooser::wanted(&src)?;
+    if cmp.check != cli::Check::Off && no_compare {
+        cmp.check = cli::Check::Off;
+    }
+    if choose {
+        chooser::init(&chooser::Base {
+            common: &common,
+            src: &src,
+            win: &win,
+            vm: &vm,
+            cmp: &cmp,
+            verify,
+        });
+    } else if let Some(dir) = chooser::existing_folder(&common.export_dir, &src) {
+        log!(
+            "this bucket was migrated from the page before - using its folder {}",
+            dir.display()
+        );
+        common.log_file = Some(
+            common
+                .log_path()
+                .map_or("off".into(), |p| p.to_string_lossy().into_owned()),
+        );
+        common.export_dir = dir;
+    }
+    if verify && !choose {
+        verify::recall_db(&common.export_dir, &mut vm);
+    }
+    if !choose {
+        status::init(name_of(verify), Some(&common.export_dir));
+    }
+    let page = start_page(status, server::Mode::Live, &common);
+    // samples CPU, memory, rates; what VM holds for the size tiles
+    let vm2 = vm.clone();
+    status::start_sampler(Some(Box::new(move || import::target(&vm2))));
+    // one complete run
+    let mut one = |verify: bool,
+                   mut common: cli::CommonArgs,
+                   mut src: cli::SourceArgs,
+                   win: cli::WindowArgs,
+                   vm: cli::VmArgs,
+                   mut cmp: cli::CompareArgs| {
+        let _run = stop::RunGuard::begin();
+        speed::new_run();
+        verify::set_active(verify);
+        let migration = common.export_dir.clone();
+        if verify {
+            // the reports go next to those of the migration, not over them; one log for both
+            common.log_file = Some(
+                common
+                    .log_path()
+                    .map_or("off".into(), |p| p.to_string_lossy().into_owned()),
+            );
+            common.export_dir = verify::folder(&migration);
         }
+        common.ensure_export_dir()?;
+        status::init(name_of(verify), Some(&common.export_dir));
+        ramdir::announce();
+        let res = if verify {
+            verify::run(&common, &migration, &mut src, &win, &vm, &cmp)
+        } else {
+            migrate_steps(&common, &mut src, &win, &vm, &mut cmp, no_compare)
+        };
+        if matches!(res, Ok(0)) {
+            anysource::cleanup(); // unpacked backup; kept after a stop or error, to resume
+        }
+        finish_status(&res, verify);
+        res
+    };
+    if choose {
+        let Some(url) = &page else {
+            anyhow::bail!("no bucket is set (BUCKET_ID, BUCKET or DATABASE), and the page to choose one in could not be started");
+        };
+        log!(
+            "no bucket is set: open {url} and choose what to {} (Ctrl+C / docker stop to end)",
+            if verify { "verify" } else { "migrate" }
+        );
+        let base = chooser::Base {
+            common: &common,
+            src: &src,
+            win: &win,
+            vm: &vm,
+            cmp: &cmp,
+            verify,
+        };
+        return chooser::run(&base, &mut one);
+    }
+    let res = one(verify, common, src, win, vm, cmp);
+    // after a stop request the page ends too
+    if status.status_keep && page.is_some() && !stop::exit_requested() {
+        // log the error now, not only after the page was closed (exit code 1 either way)
+        let res = match res {
+            Err(e) if e.downcast_ref::<stop::Stopped>().is_none() => {
+                log!("ERROR: {e:#}");
+                Ok(1)
+            }
+            Err(e) => {
+                log!("stopped - {}", verify::stop_hint());
+                Err(e)
+            }
+            other => other,
+        };
+        if let Some(url) = page {
+            log!("run ended - the status page stays at {url} until Ctrl+C / docker stop (STATUS_KEEP)");
+            while !stop::exit_requested() {
+                std::thread::sleep(std::time::Duration::from_millis(300));
+            }
+        }
+        return res;
+    }
+    res
+}
+
+fn name_of(verify: bool) -> &'static str {
+    if verify {
+        "verify"
+    } else {
+        "migrate"
     }
 }
 
@@ -360,16 +425,20 @@ fn start_page(
 }
 
 /// Final phase of the run for the page and status.json.
-fn finish_status(res: &anyhow::Result<u8>) {
+fn finish_status(res: &anyhow::Result<u8>, verify: bool) {
     match res {
         Ok(0) => status::set_phase("finished", "run finished - all checked series match"),
         Ok(_) => status::set_phase(
             "differences",
-            "run stopped at the first chunk with differences - see the check results",
+            if verify {
+                "verified, with differences - see the check results"
+            } else {
+                "run stopped at the first chunk with differences - see the check results"
+            },
         ),
         Err(e) if e.downcast_ref::<stop::Stopped>().is_some() => status::set_phase(
             "stopped",
-            &format!("stopped on request - {}", ramdir::resume_hint()),
+            &format!("stopped on request - {}", verify::stop_hint()),
         ),
         Err(e) => {
             status::set_error(&format!("{e:#}"));

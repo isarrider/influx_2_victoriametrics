@@ -23,7 +23,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::anysource::{self, Kind};
-use crate::cli::{Aside, CommonArgs, CompareArgs, InfluxVersion, SourceArgs, VmArgs, WindowArgs};
+use crate::cli::{
+    Aside, Chunk, CommonArgs, CompareArgs, InfluxVersion, SourceArgs, VmArgs, WindowArgs,
+};
 use crate::files::{self, Found, What};
 use crate::mapping::Rules;
 use crate::native::{Bucket, Metric};
@@ -83,6 +85,9 @@ pub struct Job {
     /// import although VictoriaMetrics already holds this data (the user confirmed it)
     #[serde(skip)]
     pub anyway: bool,
+    /// only verify it, see `verify.rs`
+    #[serde(skip)]
+    pub verify: bool,
 }
 
 /// Answer to a start request.
@@ -99,6 +104,8 @@ struct Run {
     name: String,
     /// queued / running / finished / differences / failed / stopped
     phase: String,
+    /// its files are in the folder for a verify
+    verify: bool,
 }
 
 #[derive(Default)]
@@ -115,6 +122,8 @@ struct Inner {
     runs: Vec<Run>,
     /// settings of the start command
     args: Option<Args>,
+    /// the command is `verify`: nothing may be imported from the page
+    verify_only: bool,
     /// what is in the buckets looked at closely (`/api/names`)
     inventory: HashMap<String, Arc<Vec<Metric>>>,
 }
@@ -157,6 +166,9 @@ fn job_args(a: &Args, it: &Item, job: &Job) -> Result<Args> {
     a.vm.vm_db = some(&job.vm_db);
     (a.win.start, a.win.end) = (some(&job.start), some(&job.end));
     a.win.allow_existing |= job.anyway;
+    if job.verify && a.win.chunk == Chunk::Shard {
+        a.win.chunk = Chunk::Month; // the default of `verify`; that of `migrate` is the shard
+    }
     a.cmp.set_rules(job.rules.clone())?;
     Ok(a)
 }
@@ -542,7 +554,7 @@ pub fn snapshot() -> Value {
             .collect();
         json!({
             "state": q.state, "error": q.error, "source": q.source, "vm": q.vm, "defaults": q.defaults,
-            "items": items, "runs": q.runs, "no_volume": crate::ramdir::no_volume(),
+            "items": items, "runs": q.runs, "verify_only": q.verify_only, "no_volume": crate::ramdir::no_volume(),
         })
     })
     .unwrap_or(Value::Null)
@@ -556,10 +568,13 @@ pub fn runs() -> Value {
 /// Folder of an entry by its key; only keys from the list are known.
 pub fn dir_of(key: &str) -> Option<PathBuf> {
     with(|q| {
-        q.items
-            .iter()
-            .find(|i| i.key == key)
-            .map(|i| item_dir(&q.dir, i))
+        q.items.iter().find(|i| i.key == key).map(|i| {
+            let dir = item_dir(&q.dir, i);
+            match q.runs.iter().any(|r| r.key == key && r.verify) {
+                true => crate::verify::folder(&dir),
+                false => dir,
+            }
+        })
     })
     .flatten()
 }
@@ -574,6 +589,8 @@ pub fn start(body: &[u8]) -> Result<Started> {
         items: Vec<Job>,
         #[serde(default)]
         anyway: bool,
+        #[serde(default)]
+        verify: bool,
     }
     let mut req: Req =
         serde_json::from_slice(body).map_err(|e| anyhow::anyhow!("bad request: {e}"))?;
@@ -597,11 +614,14 @@ pub fn start(body: &[u8]) -> Result<Started> {
         }
     }
     for j in req.items.iter_mut() {
-        j.anyway = req.anyway;
+        (j.anyway, j.verify) = (req.anyway, req.verify);
     }
     let valid = |q: &Inner| -> Result<()> {
         if q.state != "ready" {
             bail!("the source is still being analysed");
+        }
+        if q.verify_only && !req.verify {
+            bail!("i2vm was started with verify: nothing is imported");
         }
         for (n, j) in req.items.iter().enumerate() {
             if !q.items.iter().any(|i| i.key == j.key) {
@@ -631,7 +651,8 @@ pub fn start(body: &[u8]) -> Result<Started> {
     .ok_or_else(nothing)??;
     // without the lock: this reads the index of the TSM files and asks VictoriaMetrics
     let mut found = Vec::new();
-    for (a, it, dir) in &todo {
+    // (a verify wants it to be there)
+    for (a, it, dir) in todo.iter().filter(|_| !req.verify) {
         match existing_data(a, it, dir) {
             Ok(Some(f)) => {
                 let name = if it.name.is_empty() {
@@ -662,11 +683,15 @@ pub fn start(body: &[u8]) -> Result<Started> {
             if it.aside {
                 name += " (set-aside files)";
             }
+            if j.verify {
+                name += " – verify";
+            }
             q.runs.retain(|r| r.key != j.key); // started again: one tab per entry
             q.runs.push(Run {
                 key: j.key.clone(),
                 name,
                 phase: "queued".into(),
+                verify: j.verify,
             });
             q.queue.push_back(j.clone());
         }
@@ -719,6 +744,8 @@ pub struct Base<'a> {
     pub win: &'a WindowArgs,
     pub vm: &'a VmArgs,
     pub cmp: &'a CompareArgs,
+    /// `i2vm verify`
+    pub verify: bool,
 }
 
 /// Offer the choice. Call before the page starts, so its first request already finds it.
@@ -728,6 +755,7 @@ pub fn init(b: &Base) {
         *g = Some(Inner {
             dir: b.common.export_dir.clone(),
             state: "analysing".into(),
+            verify_only: b.verify,
             vm: json!({ "url": crate::migrate::without_userinfo(&b.vm.vm_url) }),
             args: Some(Args {
                 src: b.src.clone(),
@@ -770,11 +798,18 @@ pub fn init(b: &Base) {
     });
 }
 
-/// Run what is chosen in the page until Ctrl+C / docker stop. `one`: a complete run with the
-/// given settings. Returns the worst exit code of all entries.
+/// Run what is chosen in the page until Ctrl+C / docker stop. `one`: a complete run (only a
+/// verify?) with the given settings. Returns the worst exit code of all entries.
 pub fn run(
     b: &Base,
-    one: &mut dyn FnMut(CommonArgs, SourceArgs, WindowArgs, VmArgs, CompareArgs) -> Result<u8>,
+    one: &mut dyn FnMut(
+        bool,
+        CommonArgs,
+        SourceArgs,
+        WindowArgs,
+        VmArgs,
+        CompareArgs,
+    ) -> Result<u8>,
 ) -> Result<u8> {
     // exit code of the last run of each entry: a stopped one that was finished later is fine
     let mut codes: HashMap<String, u8> = Default::default();
@@ -794,9 +829,10 @@ pub fn run(
         };
         log!("");
         log!(
-            "===== {} {} - chosen in the page{}",
+            "===== {} {} - {}chosen in the page{}",
             it.name,
             it.sub,
+            if job.verify { "verify, " } else { "" },
             if waiting > 0 {
                 format!(", {waiting} more waiting")
             } else {
@@ -819,7 +855,7 @@ pub fn run(
         };
         // (the rules were checked when the request came in)
         let Args { src, win, vm, cmp } = job_args(&base, &it, &job)?;
-        let res = one(common, src, win, vm, cmp);
+        let res = one(job.verify, common, src, win, vm, cmp);
         crate::names::forget(); // VictoriaMetrics has more series now
         let (phase, code) = match &res {
             Ok(0) => ("finished", 0),
