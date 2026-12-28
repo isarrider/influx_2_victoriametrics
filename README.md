@@ -72,7 +72,7 @@ In the [status page](#status-page), it is the button **Verify only** next to *St
 
 * **Month by month** (`CHUNK`), so it fits into little memory: only the sums and fingerprints of one month are kept, never its points. Six months with 37 million points took 17 MB; the same as one chunk of a year 43 MB.
 * **It goes on after a difference.** The report lists all months, and `compare_points.csv` shows the exact points (of the first three months with differences). Exit code 0: all is there; 1: something differs.
-* **No export folder needed**: it also works if the folder is long gone, or if another tool did the migration. If you mount the folder of the migration, verify takes over what it knows and you did not give: bucket (or `SOURCE_MATCH`), time range, `EXCLUDE` / `RENAME` and `VM_DB`. The time range matters if InfluxDB was still written after the migration: those points are not missing. Without the folder, set `END` to the moment you switched.
+* **No export folder needed**: it also works if the folder is long gone, or if another tool did the migration. If you mount the folder of the migration, verify takes over what it knows and you did not give: bucket (or retention policy, `SOURCE_MATCH`), time range, `EXCLUDE` / `RENAME` and `VM_DB`. The time range matters if InfluxDB was still written after the migration: those points are not missing. Without the folder, set `END` to the moment you switched.
 * The reports go to `verify/` in the export folder; those of the migration stay as they are.
 * A stopped verify begins again from the start. To go on, set `START` to the month it names at the end.
 * It works for InfluxDB 1.x and 2.x, backups, loose files, and [another VictoriaMetrics](#from-victoriametrics-to-victoriametrics) (`SOURCE_VM_URL`).

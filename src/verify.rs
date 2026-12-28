@@ -90,6 +90,13 @@ impl Known {
         if !given {
             self.st.fill_source(src);
         }
+        // the same database, only without the retention policy: that one is meant
+        if src.database().is_some()
+            && src.database() == self.st.database.as_deref()
+            && src.retention_policy().is_none()
+        {
+            src.retention_policy = self.st.retention_policy.clone();
+        }
         // the same VictoriaMetrics, only without the selection: that one is meant
         let same =
             |a: &str, b: &str| without_userinfo(a).trim_end_matches('/') == b.trim_end_matches('/');
@@ -407,7 +414,7 @@ fn month(
     status::chunk_started(&c.label, weight, 0, false, 0.0);
     // how many points to expect: as many per unit of weight as so far (only for the progress)
     let guess = (tot.weight > 0)
-        .then(|| tot.points as f64 / tot.weight as f64 * weight as f64)
+        .then_some(tot.points as f64 / tot.weight as f64 * weight as f64)
         .filter(|g| *g >= 1.0);
     if let Some(g) = guess {
         status::expected_lines(g as u64);
@@ -604,6 +611,16 @@ mod tests {
         let mut s = args(&["--source-vm-url", "http://y:8428"]).0;
         k.fill_source(&mut s);
         assert_eq!(s.source_match(), None);
+        // the same database without the retention policy
+        let mut k = known();
+        k.st.database = Some("home".into());
+        k.st.retention_policy = Some("autogen".into());
+        let mut s = args(&["--database", "home"]).0;
+        k.fill_source(&mut s);
+        assert_eq!(s.retention_policy(), Some("autogen"));
+        let mut s = args(&["--database", "other"]).0;
+        k.fill_source(&mut s);
+        assert_eq!(s.retention_policy(), None);
         let mut k = known();
         k.only_if(false);
         assert!(k.st.chunks.is_empty() && k.st.bucket_id.is_none());
