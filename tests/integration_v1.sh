@@ -148,12 +148,18 @@ echo "== compare from state.json alone (no DATABASE option)"
 docker run --rm --network "$NET" -v i2vm-influx1-data:/var/lib/influxdb:ro -v "$WORK/export:/export" \
   -e VM_URL=http://victoriametrics:8428 -e VM_DB=home "$IMAGE" compare
 
-echo "== verify: without an export folder, against influx_inspect"
-docker run --rm --network "$NET" -v i2vm-influx1-data:/var/lib/influxdb:ro -v "$WORK/export-verify:/export" \
-  -e DATABASE=home -e VM_URL=http://victoriametrics:8428 -e VM_DB=home -e END=2024-04-01T00:00:00Z -e STATUS_KEEP=false \
-  "$IMAGE" verify 2>&1 | tee "$WORK/verify.log"
-grep -q "all series match" "$WORK/verify.log" || { echo "FAIL: verify does not match"; exit 1; }
-[ "$(grep -Ec 'OK   2024-0[1-3]: .* influx_inspect [1-9]' "$WORK/verify.log")" = 3 ] || { echo "FAIL: verify is not month by month against influx_inspect"; exit 1; }
+echo "== verify: against influx_inspect; without an export folder, then with that of the migration"
+run_verify() { # folder, more options
+  local dir=$1; shift
+  docker run --rm --network "$NET" -v i2vm-influx1-data:/var/lib/influxdb:ro -v "$dir:/export" \
+    -e DATABASE=home -e VM_URL=http://victoriametrics:8428 -e STATUS_KEEP=false "$@" "$IMAGE" verify 2>&1
+}
+run_verify "$WORK/export-verify" -e RETENTION_POLICY=autogen -e VM_DB=home -e END=2024-04-01T00:00:00Z | tee "$WORK/verify.log"
+run_verify "$WORK/export" | tee "$WORK/verify2.log" # it knows the retention policy, the end and the db label
+for f in verify verify2; do
+  grep -q "all series match" "$WORK/$f.log" || { echo "FAIL: $f does not match"; exit 1; }
+  [ "$(grep -Ec 'OK   2024-0[1-3]: .* influx_inspect [1-9]' "$WORK/$f.log")" = 3 ] || { echo "FAIL: $f is not month by month against influx_inspect"; exit 1; }
+done
 
 echo "== offline: InfluxDB stopped, sequential native check, START from the TSM files,"
 echo "   upload after each batch and no read-ahead (the non-default paths)"
