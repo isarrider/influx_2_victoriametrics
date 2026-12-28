@@ -51,8 +51,40 @@ docker run --rm --network <your-docker-network> \
 
 * Open `http://<host>:4444/` for the live [status page](#status-page). It stays up after the run until you press Ctrl+C (or `docker stop`), so you can read and download the results.
 * `influxdb2-data` is InfluxDB's data volume (or a host path such as `/srv/influxdb2:/var/lib/influxdb2:ro`). Always mount it **read-only**.
-* The default command is `migrate`. Other commands: `inspect`, `plan`, `export` (write `.lp.gz` files), `import` (send them), `compare` (check again), `serve` (status page of an export folder).
+* The default command is `migrate`. Other commands: `inspect`, `plan`, `export` (write `.lp.gz` files), `import` (send them), `verify` (is everything there? see [Verify later](#verify-later)), `compare` (check again what this folder imported), `serve` (status page of an export folder).
 * When it finishes, `./export` holds `state.json`, `status.json`, `compare_report.csv` and `compare_report.html`. Nothing else, because the native flow writes no data files.
+
+## Verify later
+
+`verify` answers one question at any time: **is everything of the source in VictoriaMetrics?** It reads both sides, compares every series, and changes nothing. Same command as for the migration, with `verify` at the end:
+
+```bash
+docker run --rm -it \
+  -v influxdb2-data:/var/lib/influxdb2:ro \
+  -v ./export:/export \
+  -e BUCKET_ID=0123456789abcdef \
+  -e VM_URL=http://victoriametrics:8428 -e VM_DB=home_assistant \
+  -p 4444:4444 \
+  ghcr.io/isarrider/influx_2_victoriametrics:latest verify
+```
+
+In the [status page](#status-page), it is the button **Verify only** next to *Start migration*. Without a bucket, the command opens the page with the list; nothing can be imported from there then.
+
+* **Month by month** (`CHUNK`), so it fits into little memory: only the sums and fingerprints of one month are kept, never its points. Six months with 37 million points took 17 MB; the same as one chunk of a year 43 MB.
+* **It goes on after a difference.** The report lists all months, and `compare_points.csv` shows the exact points (of the first three months with differences). Exit code 0: all is there; 1: something differs.
+* **No export folder needed**: it also works if the folder is long gone, or if another tool did the migration. If you mount the folder of the migration, verify takes over what it knows and you did not give: bucket (or `SOURCE_MATCH`), time range, `EXCLUDE` / `RENAME` and `VM_DB`. The time range matters if InfluxDB was still written after the migration: those points are not missing. Without the folder, set `END` to the moment you switched.
+* The reports go to `verify/` in the export folder; those of the migration stay as they are.
+* A stopped verify begins again from the start. To go on, set `START` to the month it names at the end.
+* It works for InfluxDB 1.x and 2.x, backups, loose files, and [another VictoriaMetrics](#from-victoriametrics-to-victoriametrics) (`SOURCE_VM_URL`).
+* It asks VictoriaMetrics for the metric names the source has in that month. What VictoriaMetrics has under other names is not listed: usually that is your live data.
+* In a script or cron job, add `-e STATUS_KEEP=false`, so it ends when it is done.
+
+| | `verify` | `compare` |
+|---|---|---|
+| Needs | source and target | the export folder of the migration |
+| Checks | everything in the source (or `START` .. `END`) | the chunks this folder imported |
+| Unit | month | as imported (usually a week) |
+| Page, slider, stop | yes | no |
 
 ## Only a data directory (no running InfluxDB)
 
@@ -238,7 +270,7 @@ An export folder remembers its target. If you use it with another one, or the ta
 | Series without a metric name | cannot be chosen by name and are not copied; i2vm says so if there are any |
 | More than 30 000 series under one name | VictoriaMetrics does not list them (`-search.maxUniqueTimeseries`), so `inspect` and the page show fewer. They are copied and checked like all others |
 
-`inspect` with `SOURCE_VM_URL` lists what there is, with the `SOURCE_MATCH` for each part. `compare` checks again. `plan` and `export` are for InfluxDB only.
+`inspect` with `SOURCE_VM_URL` lists what there is, with the `SOURCE_MATCH` for each part. `verify` compares both sides without copying, `compare` checks again what was copied with this folder. `plan` and `export` are for InfluxDB only.
 
 ## Plan first: how is this data already in VictoriaMetrics?
 
@@ -320,7 +352,7 @@ Every option is an environment variable (or a CLI flag, see `i2vm migrate --help
 | **Time window** | | |
 | `START` | oldest point | RFC3339. Empty = oldest point from the TSM files (offline); if those have no data yet, ask the InfluxDB API |
 | `END` | last point | RFC3339, exclusive. Without it everything InfluxDB has is migrated, WAL included. Only needed if something already writes the same data to VictoriaMetrics: then set it to the moment that started (your cut-over time) |
-| `CHUNK` | `shard` | Unit of import, check and resume. `shard`: one chunk per InfluxDB shard (folder of TSM files; 7 days for buckets / retention policies with infinite retention), so every file is read by exactly one chunk and import and check read it together (see [Speed](#speed)). Or `year`, `month`, `week`, `day` (calendar). Keep the same value for an export folder: i2vm refuses a folder filled with another `CHUNK` |
+| `CHUNK` | `shard` (`verify`: `month`) | Unit of import, check and resume. `shard`: one chunk per InfluxDB shard (folder of TSM files; 7 days for buckets / retention policies with infinite retention), so every file is read by exactly one chunk and import and check read it together (see [Speed](#speed)). Or `year`, `month`, `week`, `day` (calendar). Keep the same value for an export folder: i2vm refuses a folder filled with another `CHUNK` |
 | `FORCE` | `false` | Redo chunks that `state.json` marks as done (re-importing creates duplicates, see below) |
 | `EXCLUDE` | – | Do not import these: names as in VictoriaMetrics, `*` = anything, separated by commas, e.g. `*_str, sun_*`. See [Choosing and renaming](#choosing-and-renaming-series) |
 | `RENAME` | – | Import under other names: `old => new`, separated by `;` or lines, e.g. `PV_power => W_value{entity_id="meter_$id"}` |
@@ -348,9 +380,9 @@ Every option is an environment variable (or a CLI flag, see `i2vm migrate --help
 | `SAMPLE_HOURS` | `24` | `plan`: hours of the newest data in the window to sample |
 | `LOG_FILE` | `<EXPORT_DIR>/i2vm.log` | Copy of the log, appended per run; `off` disables it |
 | **Status page** | | |
-| `STATUS_PORT` | `4444` | Port of the read-only [status page](#status-page) (`migrate`, `serve`); `0` = off |
+| `STATUS_PORT` | `4444` | Port of the read-only [status page](#status-page) (`migrate`, `verify`, `serve`); `0` = off |
 | `STATUS_BIND` | `0.0.0.0` | Address it listens on; `127.0.0.1` = this machine only |
-| `STATUS_KEEP` | `true` | `migrate`: keep serving the page after the run, until Ctrl+C / `docker stop`. `false`: exit right after the run (scripts, cron) |
+| `STATUS_KEEP` | `true` | `migrate`, `verify`: keep serving the page after the run, until Ctrl+C / `docker stop`. `false`: exit right after the run (scripts, cron) |
 
 ## Progress, times and summary
 
@@ -618,7 +650,7 @@ Ctrl+C (in `docker run -it` or a terminal) and `docker stop` end a run **cleanly
   | not imported | imported, then checked |
 
   So after a failed check you can fix the cause (e.g. `VM_DB`, a naming flag) and simply run again, without creating duplicates.
-* `compare` on its own can be repeated as often as you like. It uses a chunk's `.lp.gz` file if there is one (1.0 flow), otherwise it streams the reference from `CHECK` again.
+* `compare` on its own can be repeated as often as you like; [`verify`](#verify-later) does the same without this folder. It uses a chunk's `.lp.gz` file if there is one (1.0 flow), otherwise it streams the reference from `CHECK` again.
 * `FORCE=true` imports again. Without `-dedup.minScrapeInterval` in VM this doubles the points of those chunks, and the check will show it.
 * To redo a single chunk, delete its entry from `state.json` and run again.
 * After importing, and again before every compare, the tool POSTs to `/internal/force_flush` and `/internal/resetRollupResultCache`, so the backfilled data is visible immediately and Grafana doesn't show cached gaps. (POST, because recent VictoriaMetrics releases reject GET on these endpoints with HTTP 405; older releases accept both.)
