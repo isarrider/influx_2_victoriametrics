@@ -201,7 +201,7 @@ fi
 grep -q "another CHUNK setting" "$WORK/guard.log" || { echo "FAIL: no CHUNK guard message"; cat "$WORK/guard.log"; exit 1; }
 test -s "$WORK/export-offline/compare_report.html" || { echo "FAIL: no HTML report"; exit 1; }
 
-echo "== verify: without an export folder, month by month, against influxd"
+echo "== verify: without an export folder, one chunk per shard as in a migration, against influxd"
 run_verify() { # folder, db label, more options
   local dir=$1 db=$2; shift 2
   docker run --rm --network "$NET" -v i2vm-influx-data:/var/lib/influxdb2:ro -v "$dir:/export" \
@@ -209,7 +209,9 @@ run_verify() { # folder, db label, more options
 }
 run_verify "$WORK/export-verify" offline | tee "$WORK/verify.log"
 grep -q "all series match" "$WORK/verify.log" || { echo "FAIL: verify does not match"; exit 1; }
-[ "$(grep -Ec 'OK   2024-0[1-3]: .* influxd [1-9]' "$WORK/verify.log")" = 3 ] || { echo "FAIL: verify is not month by month against influxd"; exit 1; }
+shards=$(grep -Eo 'OK   2024-0[1-3]-[0-9]{2}_s[0-9]+:' "$WORK/offline.log" | sort -u | wc -l)
+[ "$shards" -gt 10 ] && [ "$(grep -Ec 'OK   2024-0[1-3]-[0-9]{2}_s[0-9]+: .* influxd [1-9]' "$WORK/verify.log")" = "$shards" ] \
+  || { echo "FAIL: verify does not use the $shards shards against influxd"; exit 1; }
 echo "-- with the folder of the migration (one chunk per shard): its window and label are used, its files stay as they are"
 cp "$WORK/export-offline/state.json" "$WORK/state-before.json"; cp "$WORK/export-offline/compare_report.csv" "$WORK/report-before.csv"
 run_verify "$WORK/export-offline" "" | tee "$WORK/verify2.log"
@@ -231,7 +233,7 @@ if run_i2vm compare; then
 fi
 grep -q 'MISSING_IN_VM,"state_starts' "$WORK/export/compare_report.csv" || { echo "FAIL: MISSING_IN_VM not reported"; exit 1; }
 echo "-- verify finds it, too, and goes on to the last month"
-if run_verify "$WORK/export-verify4" home_assistant > "$WORK/verify4.log"; then echo "FAIL: verify did not detect the deleted series"; exit 1; fi
+if run_verify "$WORK/export-verify4" home_assistant -e CHUNK=month > "$WORK/verify4.log"; then echo "FAIL: verify did not detect the deleted series"; exit 1; fi
 grep -q "3 of 3 verified" "$WORK/verify4.log" || { echo "FAIL: verify stopped early"; cat "$WORK/verify4.log"; exit 1; }
 grep -q 'MISSING_IN_VM,"state_starts' "$WORK/export-verify4/verify/compare_report.csv" || { echo "FAIL: verify does not name the series"; exit 1; }
 
@@ -410,7 +412,7 @@ python3 - "$WORK/verified.json" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))
 assert d["meta"]["command"] == "verify" and d["phase"] == "finished", (d["meta"], d["phase"], d["error"])
-assert [c["label"] for c in d["chunks"]] == ["2024-01", "2024-02", "2024-03"], [c["label"] for c in d["chunks"]]
+assert len(d["chunks"]) > 10 and all("_s" in c["label"] for c in d["chunks"]), [c["label"] for c in d["chunks"]]
 assert all(c["state"] == "ok" for c in d["chunks"]) and d["totals"]["sent"] == 0, d["totals"]
 PY
 python3 "$(dirname "$0")/page_width.py" http://127.0.0.1:18083/ || { echo "FAIL: the page of a verify is too wide"; exit 1; }

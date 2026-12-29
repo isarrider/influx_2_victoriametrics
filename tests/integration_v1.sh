@@ -158,7 +158,7 @@ run_verify "$WORK/export-verify" -e RETENTION_POLICY=autogen -e VM_DB=home -e EN
 run_verify "$WORK/export" | tee "$WORK/verify2.log" # it knows the retention policy, the end and the db label
 for f in verify verify2; do
   grep -q "all series match" "$WORK/$f.log" || { echo "FAIL: $f does not match"; exit 1; }
-  [ "$(grep -Ec 'OK   2024-0[1-3]: .* influx_inspect [1-9]' "$WORK/$f.log")" = 3 ] || { echo "FAIL: $f is not month by month against influx_inspect"; exit 1; }
+  [ "$(grep -Ec 'OK   2024-0[1-3]-[0-9]{2}_s[0-9]+: .* influx_inspect [1-9]' "$WORK/$f.log")" -gt 10 ] || { echo "FAIL: $f is not shard by shard against influx_inspect"; exit 1; }
 done
 
 echo "== offline: InfluxDB stopped, sequential native check, START from the TSM files,"
