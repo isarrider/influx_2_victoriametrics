@@ -744,6 +744,10 @@ Its output is **identical to `influxd inspect export-lp`** (2.x) and **`influx_i
 * Points that exist in several TSM files (before InfluxDB compacted them) are emitted once per file. With `-dedup.minScrapeInterval=1ms`, VictoriaMetrics keeps one of them.
 * Delete entries that are still in the WAL are not applied. A delete is normally applied to the TSM files within minutes, so this only matters if you delete data and migrate right after.
 
+## Upgrading from 2.8.0 or older, if you copied from VictoriaMetrics
+
+* **Fixed: a second run could leave out points and still say "all series match".** It needed three things: an older VictoriaMetrics as the source (seen with v1.110), a first run on the day that is 2 to 3 days before the end of a month (UTC, e.g. 29 December), and points that reached the source only after that run although they are older than it (written late). `verify` finds such points. From InfluxDB, nothing was affected.
+
 ## Upgrading from 2.7.0
 
 * On a busy machine, the check could report points as missing that were only not visible yet, and stop the run. It looks again now. If you had that: run again with the same folder, the chunk is then only checked.
