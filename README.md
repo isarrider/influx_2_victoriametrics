@@ -70,20 +70,20 @@ docker run --rm -it \
 
 In the [status page](#status-page), it is the button **Verify only** next to *Start migration*. Without a bucket, the command opens the page with the list; nothing can be imported from there then.
 
-* **Month by month** (`CHUNK`), so it fits into little memory: only the sums and fingerprints of one month are kept, never its points. Six months with 37 million points took 17 MB; the same as one chunk of a year 43 MB.
-* **It goes on after a difference.** The report lists all months, and `compare_points.csv` shows the exact points (of the first three months with differences). Exit code 0: all is there; 1: something differs.
+* **In the same chunks as the migration** (`CHUNK`, by default one InfluxDB shard, usually a week), so it fits into little memory: only the sums and fingerprints of one chunk are kept, never its points. Six months with 37 million points took 9 MB in weeks, 20 MB in months. It also reads every shard file for one chunk only; with calendar months, a file at the end of a month is needed for two. (2.8.0 used months.)
+* **It goes on after a difference.** The report lists all chunks, and `compare_points.csv` shows the exact points (of the first three chunks with differences). Exit code 0: all is there; 1: something differs.
 * **No export folder needed**: it also works if the folder is long gone, or if another tool did the migration. If you mount the folder of the migration, verify takes over what it knows and you did not give: bucket (or retention policy, `SOURCE_MATCH`), time range, `EXCLUDE` / `RENAME` and `VM_DB`. The time range matters if InfluxDB was still written after the migration: those points are not missing. Without the folder, set `END` to the moment you switched.
 * The reports go to `verify/` in the export folder; those of the migration stay as they are.
-* A stopped verify begins again from the start. To go on, set `START` to the month it names at the end.
+* A stopped verify begins again from the start. To go on, set `START` to the time it names at the end.
 * It works for InfluxDB 1.x and 2.x, backups, loose files, and [another VictoriaMetrics](#from-victoriametrics-to-victoriametrics) (`SOURCE_VM_URL`).
-* It asks VictoriaMetrics for the metric names the source has in that month. What VictoriaMetrics has under other names is not listed: usually that is your live data.
+* It asks VictoriaMetrics for the metric names the source has in that chunk. What VictoriaMetrics has under other names is not listed: usually that is your live data.
 * In a script or cron job, add `-e STATUS_KEEP=false`, so it ends when it is done.
 
 | | `verify` | `compare` |
 |---|---|---|
 | Needs | source and target | the export folder of the migration |
 | Checks | everything in the source (or `START` .. `END`) | the chunks this folder imported |
-| Unit | month | as imported (usually a week) |
+| Unit | `CHUNK`, usually a week | as imported (usually a week) |
 | Page, slider, stop | yes | no |
 
 ## Only a data directory (no running InfluxDB)
@@ -352,7 +352,7 @@ Every option is an environment variable (or a CLI flag, see `i2vm migrate --help
 | **Time window** | | |
 | `START` | oldest point | RFC3339. Empty = oldest point from the TSM files (offline); if those have no data yet, ask the InfluxDB API |
 | `END` | last point | RFC3339, exclusive. Without it everything InfluxDB has is migrated, WAL included. Only needed if something already writes the same data to VictoriaMetrics: then set it to the moment that started (your cut-over time) |
-| `CHUNK` | `shard` (`verify`: `month`) | Unit of import, check and resume. `shard`: one chunk per InfluxDB shard (folder of TSM files; 7 days for buckets / retention policies with infinite retention), so every file is read by exactly one chunk and import and check read it together (see [Speed](#speed)). Or `year`, `month`, `week`, `day` (calendar). Keep the same value for an export folder: i2vm refuses a folder filled with another `CHUNK` |
+| `CHUNK` | `shard` | Unit of import, check and resume. `shard`: one chunk per InfluxDB shard (folder of TSM files; 7 days for buckets / retention policies with infinite retention), so every file is read by exactly one chunk and import and check read it together (see [Speed](#speed)). Or `year`, `month`, `week`, `day` (calendar). Keep the same value for an export folder: i2vm refuses a folder filled with another `CHUNK` |
 | `FORCE` | `false` | Redo chunks that `state.json` marks as done (re-importing creates duplicates, see below) |
 | `EXCLUDE` | – | Do not import these: names as in VictoriaMetrics, `*` = anything, separated by commas, e.g. `*_str, sun_*`. See [Choosing and renaming](#choosing-and-renaming-series) |
 | `RENAME` | – | Import under other names: `old => new`, separated by `;` or lines, e.g. `PV_power => W_value{entity_id="meter_$id"}` |
