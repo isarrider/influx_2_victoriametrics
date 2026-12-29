@@ -10,7 +10,7 @@
 //! | `import`  | POST the exported line protocol to VictoriaMetrics `/write` (batched, retries)  |
 //! | `compare` | per chunk and series: point count, value sum, first/last timestamp              |
 //! | `migrate` | per chunk: import (native decoder), then check against influxd (default)        |
-//! | `verify`  | month by month: is everything of the source in the target? Read-only            |
+//! | `verify`  | chunk by chunk: is everything of the source in the target? Read-only            |
 //!
 //! Every option can also be given as an environment variable (see `--help`).
 //! Progress is kept in `<export-dir>/state.json`: an interrupted run resumes where it stopped

@@ -1,7 +1,7 @@
 //! `i2vm verify`: is everything of the source in VictoriaMetrics? Reads both, changes neither.
 //!
 //! ```text
-//!   for each month with data (CHUNK):
+//!   for each chunk (CHUNK, as in a migration: one shard file of InfluxDB, usually a week):
 //!     1. read the source      InfluxDB's exporter (CHECK), our decoder, or the other VictoriaMetrics
 //!     2. read the target      /api/v1/export
 //!     3. compare both, series by series - the same check as after an import (compare.rs)
@@ -12,9 +12,10 @@
 //! * **It needs no export folder.** `compare` checks again what *this folder* has imported. `verify`
 //!   looks at the data itself, so it also works when the folder is gone, or when something else
 //!   did the migration.
-//! * **It goes on after a difference**, so the report lists every month.
-//! * **Month by month:** only the sums and fingerprints of one month are in memory, never the
-//!   points of a month (one series at a time is, while it is parsed).
+//! * **It goes on after a difference**, so the report lists every chunk.
+//! * **Chunk by chunk:** only the sums and fingerprints of one chunk are in memory, never its
+//!   points (one series at a time is, while it is parsed). With calendar months, a shard file at
+//!   the end of a month would have to be read for both months.
 //!
 //! If the folder of the migration *is* there, what it knows is used unless it is given: the
 //! window that was migrated (InfluxDB may have got newer points since, they are not missing), what
@@ -54,7 +55,7 @@ pub fn set_active(on: bool) {
 /// What to do after a stop.
 pub fn stop_hint() -> String {
     if ACTIVE.load(Ordering::Relaxed) {
-        "verify only reads, so nothing is half done; START=<month> goes on from there".into()
+        "verify only reads, so nothing is half done; START goes on where it stopped".into()
     } else {
         ramdir::resume_hint().into()
     }
@@ -323,14 +324,14 @@ pub fn run(
         log!("VictoriaMetrics holds {}", holds(&t));
     }
 
-    // 2. month by month
+    // 2. chunk by chunk
     let mut rep = Report::create(common, cmp, true)?;
     // only for the table in the page, never saved (see the module comment)
     let mut st = State::default();
     let mut tot = Totals::default();
     let mut res = Ok(());
     for (c, w) in spans.iter().zip(&weight) {
-        res = month(c, *w, total, &truth, (vm, cmp), &mut rep, &mut st, &mut tot);
+        res = one_chunk(c, *w, total, &truth, (vm, cmp), &mut rep, &mut st, &mut tot);
         if res.is_err() {
             tot.open = Some(rfc3339(c.start));
             break;
@@ -399,7 +400,7 @@ struct Totals {
 
 /// Verify one chunk.
 #[allow(clippy::too_many_arguments)]
-fn month(
+fn one_chunk(
     c: &ChunkSpan,
     weight: u64,
     total: u64,
@@ -566,9 +567,9 @@ mod tests {
     }
 
     #[test]
-    fn months_unless_told_otherwise() {
-        assert_eq!(args(&[]).1.chunk, Chunk::Month);
-        assert_eq!(args(&["--chunk", "shard"]).1.chunk, Chunk::Shard);
+    fn the_same_chunks_as_a_migration() {
+        assert_eq!(args(&[]).1.chunk, Chunk::Shard);
+        assert_eq!(args(&["--chunk", "month"]).1.chunk, Chunk::Month);
         let w = args(&[]).1;
         assert!(!w.force && !w.allow_existing);
     }

@@ -25,7 +25,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
         compare  per chunk and series: point count, value sum, first/last timestamp\n\
         migrate  import + check chunk by chunk (default command of the Docker image),\n\
                  with a live status page on STATUS_PORT (default 4444)\n\
-        verify   is everything of the source in VictoriaMetrics? Month by month, read-only;\n\
+        verify   is everything of the source in VictoriaMetrics? Chunk by chunk, read-only;\n\
                  needs no export folder\n\
         serve    the status page for an export folder (another or a finished run)\n\n\
         Every option can also be given as an environment variable (shown as [env: ...]).\n\
@@ -110,7 +110,7 @@ pub enum Command {
         #[command(flatten)]
         status: StatusArgs,
     },
-    /// Is everything of the source in VictoriaMetrics? Month by month, reads both sides, changes nothing
+    /// Is everything of the source in VictoriaMetrics? Chunk by chunk, reads both sides, changes nothing
     Verify {
         #[command(flatten)]
         common: CommonArgs,
@@ -391,7 +391,7 @@ pub struct WindowArgs {
     pub allow_existing: bool,
 }
 
-/// The window of `verify`: the same options, but months, and nothing about importing.
+/// The window of `verify`: the same options, but nothing about importing.
 #[derive(Args, Debug, Clone)]
 #[command(next_help_heading = "Time window")]
 pub struct VerifyWindow {
@@ -401,8 +401,8 @@ pub struct VerifyWindow {
     /// RFC3339 or 'now', exclusive [default: what was migrated with this export folder, else the last point]
     #[arg(long, env = "END")]
     pub end: Option<String>,
-    /// Verified at a time; only this much is in memory: year, month, week, day, or shard
-    #[arg(long, env = "CHUNK", value_enum, default_value = "month")]
+    /// Verified at a time; as for the migration: shard (one per InfluxDB shard file, usually a week), year, month, week, day
+    #[arg(long, env = "CHUNK", value_enum, default_value = "shard")]
     pub chunk: Chunk,
 }
 

@@ -23,9 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::anysource::{self, Kind};
-use crate::cli::{
-    Aside, Chunk, CommonArgs, CompareArgs, InfluxVersion, SourceArgs, VmArgs, WindowArgs,
-};
+use crate::cli::{Aside, CommonArgs, CompareArgs, InfluxVersion, SourceArgs, VmArgs, WindowArgs};
 use crate::files::{self, Found, What};
 use crate::mapping::Rules;
 use crate::native::{Bucket, Metric};
@@ -166,9 +164,6 @@ fn job_args(a: &Args, it: &Item, job: &Job) -> Result<Args> {
     a.vm.vm_db = some(&job.vm_db);
     (a.win.start, a.win.end) = (some(&job.start), some(&job.end));
     a.win.allow_existing |= job.anyway;
-    if job.verify && a.win.chunk == Chunk::Shard {
-        a.win.chunk = Chunk::Month; // the default of `verify`; that of `migrate` is the shard
-    }
     a.cmp.set_rules(job.rules.clone())?;
     Ok(a)
 }

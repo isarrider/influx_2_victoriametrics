@@ -209,7 +209,7 @@ footer { color: var(--ink2); font-size: 12px; margin-top: 16px; }
       <datalist id="chDbs"></datalist>
       <div class="row" style="margin-top:14px">
         <button type="button" class="primary" id="chStart" disabled>Start</button>
-        <button type="button" id="chVerify" disabled title="Reads both sides month by month and compares every point. Changes nothing.">Verify only</button>
+        <button type="button" id="chVerify" disabled title="Reads both sides, chunk by chunk as for a migration, and compares every point. Changes nothing.">Verify only</button>
         <button type="button" id="chAll">select all</button>
         <span id="chMsg" role="status"></span>
       </div>
@@ -225,7 +225,7 @@ footer { color: var(--ink2); font-size: 12px; margin-top: 16px; }
         <b>From</b> / <b>to</b> (UTC): empty = from the oldest to the last point. If something already writes the same data to VictoriaMetrics, set <b>to</b> to the moment it started, or those points are stored twice.
         <b>Choose &amp; rename</b>: leave out what you do not need, and give old series the name they have today, so both become one line.
         The selected ones run one after the other, each point is checked.</p>
-      <p class="muted" style="font-size:12px;margin:12px 0 0"><b>Verify only</b>: is everything of the source in the target? Compares every point month by month, changes nothing, and lists all differences. For later, when the migration is long done: it checks the time that was migrated, unless <b>from</b> / <b>to</b> say otherwise.</p>
+      <p class="muted" style="font-size:12px;margin:12px 0 0"><b>Verify only</b>: is everything of the source in the target? Compares every point (in the same chunks as a migration, usually weeks), changes nothing, and lists all differences. For later, when the migration is long done: it checks the time that was migrated, unless <b>from</b> / <b>to</b> say otherwise.</p>
       <p id="chHelpVm" class="muted hidden" style="font-size:12px;margin:12px 0 0">
         <b>db label</b>: empty = the labels stay as they are; a value here replaces the db label. <b>From</b> / <b>to</b> (UTC): empty = from the oldest to the last point.
         What the target already has is compared, not copied again, so starting twice is safe. If the source is still being written, start again later: only what is new is added. The selected ones run one after the other, each point is checked.</p>
