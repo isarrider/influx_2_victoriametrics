@@ -649,7 +649,7 @@ impl VmSource {
             return Ok(Vec::new());
         }
         let mut out = Vec::new();
-        for (lo, hi) in all_months() {
+        for (lo, hi) in all_months(far()) {
             stop::check()?;
             if self.any(lo, hi)? {
                 out.push((lo, hi));
@@ -857,16 +857,26 @@ fn secs(v: i64) -> String {
     format!("{:.3}", v as f64 / 1000.0)
 }
 
-/// Later than any point can be (VictoriaMetrics accepts up to two days in the future).
+/// The end of every search: tomorrow at this time.
+///
+/// Not later: VictoriaMetrics (seen in v1.110) cuts a question off at now + 2 days. One that only
+/// begins after that is answered as if all time was meant. With + 3 days, on one day of each
+/// month the next month seemed to have data. That made the source look as if it was still being
+/// written, so the time up to now counted as copied, and a later run skipped what had come in
+/// between. Points further in the future are left to a later run anyway (vmcopy::window).
 fn far() -> i64 {
-    ms(timeutil::now()) + 3 * DAY
+    far_from(timeutil::now())
+}
+
+fn far_from(now: Time) -> i64 {
+    ms(now) + DAY
 }
 
 /// From 1970-01-02 on: VictoriaMetrics' index uses day 0 for "all days", so a question about
 /// 1970-01-01 is answered for all time.
-fn all_months() -> Vec<(i64, i64)> {
+fn all_months(far: i64) -> Vec<(i64, i64)> {
     let t = |v: i64| timeutil::ns_to_time(v * 1_000_000);
-    timeutil::chunks(t(0), t(far()), Chunk::Month)
+    timeutil::chunks(t(0), t(far), Chunk::Month)
         .iter()
         .map(|c| (ms(c.start).max(DAY), ms(c.end) - 1))
         .collect()
@@ -970,6 +980,19 @@ mod tests {
     fn quoted_names() {
         assert_eq!(quote("a\"b\\c"), r#""a\"b\\c""#);
         assert_eq!(quote("n\nl\t\u{0}\u{1}°"), r#""n\nl\t\x00\x01°""#);
+    }
+
+    #[test]
+    fn no_question_begins_far_in_the_future() {
+        // every six hours of a year (the end of a month is what matters)
+        let from = ms(timeutil::parse_time("2026-01-01T00:00:00Z").unwrap());
+        for k in 0..4 * 366 {
+            let now = from + k * DAY / 4;
+            let months = all_months(far_from(timeutil::ns_to_time(now * 1_000_000)));
+            let (lo, hi) = *months.last().unwrap();
+            assert!(lo <= now + DAY, "{now}: a month begins at {lo}");
+            assert!(hi >= now, "{now}: today is missing");
+        }
     }
 
     #[test]
